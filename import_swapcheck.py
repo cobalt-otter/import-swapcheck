@@ -1,0 +1,483 @@
+"""Compare top-level Python source entries under two declared project/site pairs."""
+import sys
+
+
+def diagnostic(message):
+    # A closed fd 2 makes sys.stderr None. print(file=None) uses stdout.
+    if sys.stderr is not None:
+        try:
+            print(message, file=sys.stderr, flush=True)
+        except OSError:
+            # Avoid another flush of a closed diagnostic pipe at shutdown.
+            sys.stderr = None
+
+
+if __name__ == "__main__" and not (
+    sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
+):
+    diagnostic("Run with python -I -S -B import_swapcheck.py --help")
+    sys.exit(2)
+
+import _imp
+import base64
+import csv
+import hashlib
+import io
+import json
+import keyword
+import os
+import re
+import stat
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+HELP = r"""usage: python -I -S -B import_swapcheck.py [--json]
+       --left PROJECT SITE --right PROJECT SITE
+       NAME [NAME ...]
+
+Compare entry files without importing the requested code.
+Requires POSIX CPython 3.10+.
+
+PROJECT  Directory containing your script
+SITE     One site-packages directory for that project
+NAME     1-256 ASCII top-level names. For a.b, use a.
+--json   Print a JSON receipt
+
+Run the quiz from the repository root. Expect exit 1.
+python -I -S -B import_swapcheck.py \
+  --left examples/left/project examples/left/site \
+  --right examples/right/project examples/right/site \
+  lesson_math grading
+
+Exit 0 same, 1 different, 2 usage, runner or output error,
+     3 unknown (takes priority over differences)."""
+SCOPE = ("Static project then site, exact case. Entry bytes only. Excludes runtime "
+         "hooks, other paths, caches and package contents beyond __init__.py. "
+         "RECORD is a local claim, not authentication.")
+LIMIT = 8 * 1024 * 1024
+MAX_ENTRIES = 100_000
+MAX_RECORDS = 4096
+RECORD_BUDGET = 64 * 1024 * 1024
+STARTUP_HOOKS = ("sitecustomize", "usercustomize")
+
+
+class UsageError(ValueError):
+    """Only fixed messages and known option labels may reach stderr."""
+
+
+def is_venv_root(path):
+    try:
+        marker = os.lstat(os.path.join(path, "pyvenv.cfg"))
+    except OSError:
+        return False
+    return stat.S_ISREG(marker.st_mode)
+
+
+def arguments(args):
+    roots = {}
+    names = []
+    machine = False
+    it = iter(args)
+    for arg in it:
+        if arg in roots or (arg == "--json" and machine):
+            raise UsageError(f"supply {arg} only once.")
+        if arg in ("--left", "--right"):
+            pair = next(it, ""), next(it, "")
+            for role, path in zip(("PROJECT", "SITE"), pair):
+                if not path or path.startswith("-") or not os.path.isdir(path):
+                    raise UsageError(f"{arg} {role} must be an existing directory.")
+            if is_venv_root(pair[1]):
+                raise UsageError(f"{arg} SITE looks like a virtual environment root.\n"
+                                 "Use its site-packages directory.")
+            roots[arg] = pair
+        elif arg == "--json":
+            machine = True
+        elif arg.startswith("-"):
+            raise UsageError("unknown option. Use --left, --right or --json.")
+        elif len(names) == 256:
+            raise UsageError("supply at most 256 names.")
+        elif "." in arg:
+            raise UsageError(f"for NAME {len(names) + 1} use the part before the first dot.")
+        elif not arg.isascii() or not arg.isidentifier() or keyword.iskeyword(arg):
+            raise UsageError(f"NAME {len(names) + 1} must be a non-keyword ASCII identifier.")
+        else:
+            names.append(arg)
+    for side in ("--left", "--right"):
+        if side not in roots:
+            raise UsageError(f"supply {side} PROJECT SITE.")
+    if not names:
+        raise UsageError("supply at least one top-level module name.")
+    return roots["--left"], roots["--right"], list(dict.fromkeys(names)), machine
+
+
+@contextmanager
+def directory(path, parent=None):
+    # Explicit roots are trusted. Descendants must never redirect reads.
+    flags = os.O_RDONLY | os.O_DIRECTORY
+    if parent is not None:
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def listing(fd):
+    with os.scandir(fd) as entries:
+        for index, item in enumerate(entries):
+            if index >= MAX_ENTRIES:
+                raise OSError
+            yield item.name
+
+
+class RefusedFile(OSError):
+    """Contains only a fixed reason safe for the receipt."""
+
+
+def read_file(fd, name, limit=LIMIT):
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if stat.S_ISLNK(info.st_mode):
+        raise RefusedFile("symlink")
+    if not stat.S_ISREG(info.st_mode):
+        raise RefusedFile("non-regular")
+    if info.st_size > limit:
+        raise RefusedFile("oversized")
+    raw = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(raw, "rb") as stream:
+        opened = os.fstat(raw)
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            raise RefusedFile("changed-during-read")
+        content = stream.read(limit + 1)
+        if len(content) > limit or len(content) != opened.st_size:
+            raise RefusedFile("changed-during-read")
+        return content
+
+
+@dataclass(frozen=True)
+class Entry:
+    kind: str
+    digest: bytes = b""
+    size: int = 0
+    reason: str = ""
+    # Root identity affects shadowing only, never form or byte comparisons.
+    # Defer this annotation so older runners reach the version diagnostic.
+    root_id: "tuple[int, int] | None" = field(default=None, compare=False, repr=False)
+
+    @property
+    def concrete(self):
+        return bool(self.digest)
+
+
+def unsupported(reason):
+    return Entry("unsupported", reason=reason)
+
+
+MISSING = Entry("missing")
+NAMESPACE = Entry("namespace")
+
+
+def candidates(files, names):
+    found = {name: set() for name in names}
+    for filename in files:
+        stem, _, tail = filename.partition(".")
+        if stem in found:
+            if tail in ("", "py", "pyc") or filename.endswith((".so", ".pyd")):
+                found[stem].add(filename[len(stem):])
+    return found
+
+
+def source(fd, stem, suffixes, kind, root_id):
+    if any(s.endswith((".so", ".pyd")) for s in suffixes):
+        return unsupported("extension")
+    if ".py" in suffixes:
+        data = read_file(fd, stem + ".py")
+        return Entry(kind, hashlib.sha256(data).digest(), len(data), root_id=root_id)
+    return unsupported("legacy-bytecode") if ".pyc" in suffixes else MISSING
+
+
+def inspect_entry(fd, name, suffixes, root_id):
+    if name in STARTUP_HOOKS:
+        return unsupported("startup-hook")
+    if name == "__main__":
+        return unsupported("main-module")
+    if name in sys.stdlib_module_names or name in sys.builtin_module_names:
+        return unsupported("stdlib")
+    if _imp.is_frozen(name):
+        return unsupported("frozen")
+    try:
+        bare = False
+        if "" in suffixes:
+            mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+            if stat.S_ISLNK(mode):
+                return unsupported("symlink")
+            if stat.S_ISDIR(mode):
+                with directory(name, fd) as child:
+                    init = candidates(listing(child), ["__init__"])["__init__"]
+                    package = source(child, "__init__", init, "package", root_id)
+                    if package != MISSING:
+                        return package
+                    bare = True
+        module = source(fd, name, suffixes, "module", root_id)
+        return NAMESPACE if bare and module == MISSING else module
+    except RefusedFile as exc:
+        return unsupported(str(exc))
+    except OSError:
+        return unsupported("unreadable-or-over-limit")
+
+
+def release_label(folder):
+    label, sep, version = folder[:-len(".dist-info")].rpartition("-")
+    if (not sep or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", label)
+            or not re.fullmatch(r"[0-9][a-zA-Z0-9.!+_]*", version)):
+        return None
+    return re.sub(r"[-_.]+", "-", label).lower(), version
+
+
+def verify(entry, encoded, size):
+    if size and not re.fullmatch(r"[0-9]{1,20}", size):
+        return "unknown"
+    if not encoded:
+        return "no-hash"
+    if not re.fullmatch(r"sha256=[A-Za-z0-9_-]{43}", encoded):
+        return "unknown"
+    token = encoded[7:].encode("ascii")
+    digest = base64.urlsafe_b64decode(token + b"=")
+    if base64.urlsafe_b64encode(digest).rstrip(b"=") != token:
+        return "unknown"
+    return "match" if digest == entry.digest and (not size or int(size) == entry.size) else "mismatch"
+
+
+def claims(fd, root, folders, entries):
+    """Look up strings only. No path supplied by a CSV row is ever opened."""
+    evidence = {n: ("unknown" if e.concrete else "unavailable", None)
+                for n, e in entries.items()}
+    if not any(e.concrete for e in entries.values()):
+        return evidence, False
+    targets = {}
+    # Lexically collapsing link/.. may name an unrelated directory.
+    try:
+        resolved = os.path.realpath(root, strict=True)
+        if not os.path.samestat(os.stat(resolved), os.fstat(fd)):
+            raise OSError
+        prefixes = {resolved}
+        if os.pardir not in root.split(os.sep):
+            prefixes.add(os.path.abspath(root))
+    except (OSError, RecursionError):
+        return evidence, True
+    for name, entry in entries.items():
+        if not entry.concrete:
+            continue
+        path = name + (".py" if entry.kind == "module" else "/__init__.py")
+        targets[path] = targets["./" + path] = name
+        for prefix in prefixes:
+            targets[os.path.join(prefix, path)] = name
+        evidence[name] = ("unclaimed", None)
+    remaining = RECORD_BUDGET
+    incomplete = False
+    if len(folders) > MAX_RECORDS:
+        incomplete = True
+        folders = []
+    for folder in folders:
+        try:
+            with directory(folder, fd) as dist:
+                if "RECORD" not in listing(dist):
+                    raise OSError
+                data = read_file(dist, "RECORD", min(remaining, LIMIT))
+                remaining -= len(data)
+            if not data:
+                raise ValueError
+            for row in csv.reader(io.StringIO(data.decode("utf-8"), newline=""), strict=True):
+                if len(row) != 3 or not row[0] or "\0" in row[0]:
+                    raise ValueError
+                path, encoded, size = row
+                name = targets.get(path)
+                if name is None:
+                    continue
+                if evidence[name][0] != "unclaimed":
+                    evidence[name] = ("ambiguous", None)
+                else:
+                    evidence[name] = (verify(entries[name], encoded, size), release_label(folder))
+        except (OSError, ValueError, csv.Error):
+            incomplete = True
+    if incomplete:
+        for name, (state, _) in evidence.items():
+            if state not in ("unavailable", "ambiguous"):
+                evidence[name] = ("unknown", None)
+    return evidence, incomplete
+
+
+def scan(root, names, site=False):
+    warnings = set()
+    folders = []
+
+    def filenames(fd):
+        for filename in listing(fd):
+            if site:
+                if filename.endswith(".dist-info") and len(folders) <= MAX_RECORDS:
+                    folders.append(filename)
+                for suffix in (".pth", ".start"):
+                    if filename.endswith(suffix):
+                        warnings.add(suffix)
+                stem = filename.partition(".")[0]
+                if stem in STARTUP_HOOKS:
+                    warnings.add(stem)
+            yield filename
+
+    try:
+        with directory(root) as fd:
+            info = os.fstat(fd)
+            root_id = (info.st_dev, info.st_ino)
+            found = candidates(filenames(fd), names)
+            entries = {n: inspect_entry(fd, n, found[n], root_id) for n in names}
+            records = {}
+            if site:
+                records, incomplete = claims(fd, root, folders, entries)
+                if incomplete:
+                    warnings.add("RECORD-incomplete")
+            return entries, records, sorted(warnings)
+    except OSError:
+        return ({n: unsupported("root-unreadable-or-over-limit") for n in names},
+                {n: ("unavailable", None) for n in names}, ["unreadable"])
+
+
+def select(project, site):
+    if project.reason in ("stdlib", "startup-hook", "main-module", "frozen"):
+        return "none", project
+    if project.concrete or project.reason:
+        return "project", project
+    if site.concrete or site.reason:
+        return "site", site
+    return "none", NAMESPACE if NAMESPACE in (project, site) else MISSING
+
+
+def compare(a, b):
+    if not (a.concrete and b.concrete):
+        return "unknown"
+    return "same" if a.digest == b.digest else "different"
+
+
+def result(name, lp, ls, rp, rs, left_record, right_record):
+    pairs = {"LL": select(lp, ls), "LR": select(lp, rs),
+             "RL": select(rp, ls), "RR": select(rp, rs)}
+    left, right = pairs["LL"][1], pairs["RR"][1]
+    content = compare(left, right)
+    status = content
+    if content == "same" and pairs["LL"] != pairs["RR"]:
+        status = "different"
+
+    def matches(key):
+        swapped = pairs[key][1]
+        if status != "unknown" and swapped.concrete:
+            return swapped == right
+        return None
+
+    def describe(role, entry):
+        cell = {"origin": role, "kind": entry.kind}
+        if entry.reason:
+            cell["reason"] = entry.reason
+        return cell
+
+    def shadowed(project, site):
+        return project.concrete and site.concrete and project.root_id != site.root_id
+
+    lstate, llabel = left_record
+    rstate, rlabel = right_record
+    return {
+        "name": name, "status": status, "bytes": content,
+        "cells": {k: describe(role, entry)
+                  for k, (role, entry) in pairs.items()},
+        "project_swap_matches_right": matches("RL"),
+        "site_swap_matches_right": matches("LR"),
+        "shadowed": {"left": shadowed(lp, ls), "right": shadowed(rp, rs)},
+        "installed": {"bytes": compare(ls, rs), "left": lstate, "right": rstate,
+                      "left_kind": ls.kind, "right_kind": rs.kind,
+                      "left_reason": ls.reason or None, "right_reason": rs.reason or None,
+                      "same_release": llabel == rlabel if llabel and rlabel else None},
+    }
+
+
+def human(report):
+    from textwrap import fill
+
+    print("LL = left pair. RR = right pair.")
+    print("From LL, swap only the project (RL) or the site (LR).")
+    print("Swaps compare kind and bytes to RR, ignoring role.")
+    for side, warnings in report["warnings"].items():
+        if warnings:
+            print(fill(f"{side} site warnings: {', '.join(warnings)}", width=60,
+                       subsequent_indent="  ", break_on_hyphens=False))
+    answer = {True: "yes", False: "no", None: "unknown"}
+    for item in report["results"]:
+        print(f"\n{item['name']}: {item['status']} (bytes: {item['bytes']})")
+        print("  Matches RR: project swap", answer[item["project_swap_matches_right"]],
+              "| site swap", answer[item["site_swap_matches_right"]])
+        cells = {}
+        for key, cell in item["cells"].items():
+            detail = f"({cell['reason']})" if "reason" in cell else ""
+            cells[key] = f"{key}={cell['origin']}/{cell['kind']}{detail}"
+        for a, b in (("LL", "RR"), ("RL", "LR")):
+            print(fill(f"{cells[a]}  {cells[b]}", width=60, initial_indent="  ",
+                       subsequent_indent="  ", break_on_hyphens=False))
+        hidden = [side for side, flag in item["shadowed"].items() if flag]
+        if hidden:
+            print("  Project shadows installed source:", ", ".join(hidden))
+        installed = item["installed"]
+        for side in ("left", "right"):
+            reason = installed[side + "_reason"]
+            if reason:
+                print("  Installed", side, "unsupported:", reason)
+        print("  Installed bytes:", installed["bytes"], "| same release labels:",
+              answer[installed["same_release"]])
+        print("  RECORD left:", installed["left"], "right:", installed["right"])
+    print()
+    print(fill(SCOPE, width=60))
+
+
+def main():
+    if sys.argv[1:] in (["--help"], ["-h"]):
+        print(HELP)
+        return 0
+    if os.name != "posix" or sys.version_info < (3, 10) or sys.implementation.name != "cpython":
+        diagnostic("Requires POSIX CPython 3.10+.")
+        return 2
+    if len(sys.argv) == 1:
+        diagnostic(HELP)
+        return 2
+    try:
+        left, right, names, machine = arguments(sys.argv[1:])
+    except UsageError as exc:
+        diagnostic(f"error: {exc}\nRun python -I -S -B import_swapcheck.py --help")
+        return 2
+    lp, _, _ = scan(left[0], names)
+    ls, lrecords, lw = scan(left[1], names, True)
+    # Reuse only identical inputs within a role. An alias can change
+    # which absolute path spellings match the site's RECORD rows.
+    rp = lp if right[0] == left[0] else scan(right[0], names)[0]
+    if right[1] == left[1]:
+        rs, rrecords, rw = ls, lrecords, lw
+    else:
+        rs, rrecords, rw = scan(right[1], names, True)
+    rows = [result(n, lp[n], ls[n], rp[n], rs[n], lrecords[n], rrecords[n]) for n in names]
+    report = {"schema": 1, "scope": SCOPE, "warnings": {"left": lw, "right": rw}, "results": rows}
+    if machine:
+        print(json.dumps(report, ensure_ascii=True))
+    else:
+        human(report)
+    states = {row["status"] for row in rows}
+    return 3 if "unknown" in states else 1 if "different" in states else 0
+
+
+if __name__ == "__main__":
+    if sys.stdout is None:
+        sys.exit(2)
+    try:
+        code = main()
+        sys.stdout.flush()
+    except KeyboardInterrupt:
+        # Never retry a blocked write or expose local paths in a traceback.
+        os._exit(130)
+    except OSError:
+        # Avoid a second failed flush and interpreter diagnostics at shutdown.
+        os._exit(2)
+    sys.exit(code)
