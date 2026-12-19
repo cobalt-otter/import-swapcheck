@@ -35,7 +35,7 @@ Top-level fields are `schema`, a plain-language `scope`, site marker `warnings` 
 
 ### Local evidence
 
-For a selected site source, the tool looks for exact relative, `./`-prefixed or supported absolute spellings of its path in UTF-8 CSV files named `*.dist-info/RECORD`. Rows supply strings to compare. They never direct filesystem access. Other path spellings can be missed.
+For a selected site source, the tool looks for exact relative, `./`-prefixed or supported absolute spellings of its path in UTF-8 CSV files (with or without a leading BOM) named `*.dist-info/RECORD`. Rows supply strings to compare. They never direct filesystem access. Other path spellings can be missed.
 
 The site warning `RECORD-incomplete` means a scan could not establish whether all relevant claims were seen. Examples include an empty RECORD, a row with an empty path, missing files and read limits. A proven duplicate stays ambiguous. An unsupported hash in a single claim can give `unknown` for that file without invalidating the rest of the scan.
 

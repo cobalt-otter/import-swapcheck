@@ -285,9 +285,10 @@ def claims(fd, root, folders, entries):
                     raise OSError
                 data = read_file(dist, "RECORD", min(remaining, LIMIT))
                 remaining -= len(data)
-            if not data:
+            text = data.decode("utf-8-sig")
+            if not text:
                 raise ValueError
-            for row in csv.reader(io.StringIO(data.decode("utf-8"), newline=""), strict=True):
+            for row in csv.reader(io.StringIO(text, newline=""), strict=True):
                 if len(row) != 3 or not row[0] or "\0" in row[0]:
                     raise ValueError
                 path, encoded, size = row

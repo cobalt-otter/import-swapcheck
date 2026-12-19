@@ -48,6 +48,15 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["warnings"]["right"], [])
         return row, result["warnings"]["left"]
 
+    def test_utf8_bom_does_not_hide_first_record_claim(self):
+        record = self.left / "quiz-1.0.dist-info" / "RECORD"
+        for claim in (CLAIM, CLAIM.replace(b"widget.py", b'"widget.py"')):
+            with self.subTest(claim=claim):
+                record.write_bytes(b"\xef\xbb\xbf" + claim)
+                row, warnings = self.receipt()
+                self.assertEqual(row["installed"]["left"], "match")
+                self.assertEqual(warnings, [])
+
     def test_alias_does_not_hide_a_second_copy(self):
         alias = self.root / "alias"
         alias.symlink_to(self.left, target_is_directory=True)
@@ -63,7 +72,7 @@ class EvidenceTests(unittest.TestCase):
         extra = self.left / "extra-2.0.dist-info"
         extra.mkdir()
         record = extra / "RECORD"
-        for body in (None, b"", b",,\n", b"a\x00b,,\n", b'"partial', b"lost,field\n"):
+        for body in (None, b"", b"\xef\xbb\xbf", b",,\n", b"a\x00b,,\n", b'"partial', b"lost,field\n"):
             with self.subTest(body=body):
                 if body is not None:
                     record.write_bytes(body)
