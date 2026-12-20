@@ -1,6 +1,6 @@
 # import-swapcheck
 
-[English](README.md) · [收据字段与边界](docs/receipts.md) · [工具调研与原始资料](docs/research.md) · [MIT 许可证](LICENSE)
+[English](README.md) · [收据字段与边界](docs/receipts.md) · [工具调研与原始资料](docs/research.md) · [MITNC-1.0 许可证](LICENSE)
 
 同一份测验脚本，两边都装了 1.0 版，算出来的分数却不同。**只换项目目录，能否得到右侧那份入口源码？只换安装目录呢？**
 

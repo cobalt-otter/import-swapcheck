@@ -1,6 +1,6 @@
 # import-swapcheck
 
-[中文快速开始](README.zh-CN.md) · [How to read a receipt](docs/receipts.md) · [Alternatives and evidence](docs/research.md) · [MIT](LICENSE)
+[中文快速开始](README.zh-CN.md) · [How to read a receipt](docs/receipts.md) · [Alternatives and evidence](docs/research.md) · [MITNC-1.0](LICENSE)
 
 The same quiz gives different answers on two machines. Both installations say version 1.0. **Would switching just the project folder reproduce the other machine's entry file? What about switching just the installed packages?**
 
@@ -67,3 +67,5 @@ The model checks just the declared project then site. A package contributes only
 Use a trusted interpreter with `-I -S -B` from the start. Those flags isolate the runner, disable automatic site processing and suppress bytecode writes. A script cannot undo code already run at interpreter startup. Receipts expose the **module names you request** and fixed diagnostic labels. They omit full paths, source, hash values, environment variables and distribution names or versions. Check the names before sharing.
 
 Run the [offline test suite](docs/verification.md) with `python -I -S -B -m unittest discover -s tests -v`. Validation covers local macOS arm64 on CPython 3.10.22 and 3.15.2.
+
+本分支中本项目有权授权的原创材料使用 [MITNC-1.0](LICENSE)。已发布的旧版、第三方组件和单独标注许可的快照，均保留各自的原许可。
