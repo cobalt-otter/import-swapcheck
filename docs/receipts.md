@@ -63,3 +63,8 @@ The site warning `RECORD-incomplete` means a scan could not establish whether al
 ### CLI file options (`--name-file`, `--out`)
 
 `--out NEW.json` writes the exact serialized JSON receipt (plus a trailing newline) with `O_CREAT | O_EXCL` after argument validation and scanning complete, before stdout is written. An existing file or symlink fails with exit `2` and empty stdout. `--name-file` tokens are validated by the same ASCII identifier rules as positional `NAME` tokens and are never opened as module paths.
+
+
+### CSV stdout view and `--only-different`
+
+`--csv` writes a CSV view on stdout (mutually exclusive with `--json` and `--markdown`); `--out` always writes the full schema 1 JSON receipt and exit status comes from all rows. `--only-different` filters only the human/Markdown/CSV view, never `--json` or `--out`. `--name-file` decodes with `utf-8-sig` to accept a leading BOM.

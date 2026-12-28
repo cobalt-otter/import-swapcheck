@@ -81,3 +81,8 @@ Pass `--out report.json` to also write the JSON receipt with exclusive creation 
 `--markdown` prints a Markdown table (`name`, `status`, `LL`, `LR`, `RL`, `RR` cells as `origin/kind` with escaped pipes, backticks and HTML) instead of the default human text. It is mutually exclusive with `--json` and non-repeatable; exit codes `0`/`1`/`3` and `--out` JSON contents are unchanged.
 
 `--exclude NAME` (repeatable) removes names from the merged, first-seen-deduplicated list after positional and `--name-file` tokens combine. Exclusion names must be valid non-keyword ASCII identifiers without `.` or leading `-`, do not count toward the 256 raw-name budget, and excluding absent names is ignored. If every name is excluded, exit `2` with `all names excluded.`.
+
+
+### CSV stdout and focused views (`--csv`, `--only-different`)
+
+Pass `--csv` to print a CSV table (`name,status,LL_kind,LR_kind,RL_kind,RR_kind,bytes`) to stdout; it is non-repeatable and mutually exclusive with `--json` and `--markdown`, and composes with `--out` (which still writes the full JSON receipt). `--name-file` now accepts a leading UTF-8 BOM. `--only-different` hides `same` rows from human/Markdown/CSV stdout views only; JSON and exit codes still reflect all rows.

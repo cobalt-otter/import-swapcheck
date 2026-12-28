@@ -85,3 +85,8 @@ python -I -S -B import_swapcheck.py --json \
 ### Markdown 表格与排除名字（`--markdown`、`--exclude`）
 
 加 `--markdown` 时 stdout 输出 Markdown 对比表（使用真实单元格键 `LL`、`LR`、`RL`、`RR` 并转义特殊字符），与 `--json` 互斥，退出码与 `--out` 写出的 JSON 内容不变。加 `--exclude NAME`（可重复）可在合并去重后从比较列表移除指定名字；排除后为空则返回 `2`。
+
+
+### CSV 标准输出与差异过滤
+
+加 `--csv` 在 stdout 输出 CSV 对比表（与 `--json`、`--markdown` 互斥，可与 `--out` 组合）；`--name-file` 现支持 UTF-8 BOM；`--only-different` 仅在文本/Markdown/CSV 视图隐藏 `same` 行，JSON 收据与退出码始终按全部结果计算。

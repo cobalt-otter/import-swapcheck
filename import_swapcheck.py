@@ -33,7 +33,8 @@ from dataclasses import dataclass, field
 
 HELP = r"""usage: python -I -S -B import_swapcheck.py [--json]
        [--name-file FILE] [--out NEW.json]
-       [--markdown] [--exclude NAME]
+       [--markdown] [--csv] [--exclude NAME]
+       [--only-different]
        --left PROJECT SITE --right PROJECT SITE
        [NAME ...]
 
@@ -47,9 +48,12 @@ NAME     Top-level ASCII identifier; no dot or keyword.
 --json   Print a JSON receipt
 --name-file  Read comma or whitespace separated names
              from a non-symlink UTF-8 file (<=64 KiB).
+             A leading UTF-8 BOM is accepted.
 --out    Exclusively write JSON receipt to a new file;
          never overwrite an existing file or symlink.
---markdown  Print a Markdown table (not with --json)
+--markdown  Print a Markdown table (not with --json/--csv)
+--csv    Print a CSV table (not with --json/--markdown)
+--only-different  Hide same rows in text/table views only
 --exclude NAME  Exclude NAME after merging (repeatable)
 
 Run the quiz from the repository root. Expect exit 1.
@@ -110,7 +114,7 @@ def read_name_tokens(path):
                 raise OSError
         finally:
             os.close(fd)
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except (OSError, UnicodeDecodeError):
         raise UsageError(
             "invalid --name-file (UTF-8 regular file, <=64 KiB).") from None
@@ -124,6 +128,8 @@ def arguments(args, extras=None):
     name_file = None
     out = None
     markdown = False
+    csv_mode = False
+    only_different = False
     excluded = []
 
     def add_name(token):
@@ -152,6 +158,10 @@ def arguments(args, extras=None):
             raise UsageError("supply --out only once.")
         if arg == "--markdown" and markdown:
             raise UsageError("supply --markdown only once.")
+        if arg == "--csv" and csv_mode:
+            raise UsageError("supply --csv only once.")
+        if arg == "--only-different" and only_different:
+            raise UsageError("supply --only-different only once.")
         if arg in ("--left", "--right"):
             pair = next(it, ""), next(it, "")
             for role, path in zip(("PROJECT", "SITE"), pair):
@@ -165,6 +175,10 @@ def arguments(args, extras=None):
             machine = True
         elif arg == "--markdown":
             markdown = True
+        elif arg == "--csv":
+            csv_mode = True
+        elif arg == "--only-different":
+            only_different = True
         elif arg == "--exclude":
             value = next(it, "")
             if not value or value.startswith("-"):
@@ -197,8 +211,8 @@ def arguments(args, extras=None):
     for side in ("--left", "--right"):
         if side not in roots:
             raise UsageError(f"supply {side} PROJECT SITE.")
-    if machine and markdown:
-        raise UsageError("choose either --json or --markdown, not both.")
+    if sum((machine, markdown, csv_mode)) > 1:
+        raise UsageError("choose only one of --json, --markdown, --csv.")
     if not names:
         raise UsageError("supply at least one top-level module name.")
     merged = list(dict.fromkeys(names))
@@ -209,6 +223,8 @@ def arguments(args, extras=None):
         raise UsageError("all names excluded.")
     if extras is not None:
         extras["markdown"] = markdown
+        extras["csv"] = csv_mode
+        extras["only_different"] = only_different
     return roots["--left"], roots["--right"], merged, machine, out
 
 
@@ -560,6 +576,27 @@ def markdown(report):
         print("| " + " | ".join(values) + " |")
 
 
+def csv_cell(value):
+    text = str(value)
+    if text.startswith(("=", "+", "-", "@")):
+        text = "'" + text
+    return text
+
+
+def csv_text(report):
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(
+        ["name", "status", "LL_kind", "LR_kind", "RL_kind", "RR_kind", "bytes"])
+    for row in report["results"]:
+        values = [row["name"], row["status"]]
+        values.extend(row["cells"][key]["kind"]
+                      for key in ("LL", "LR", "RL", "RR"))
+        values.append(row["bytes"])
+        writer.writerow([csv_cell(value) for value in values])
+    return buffer.getvalue()
+
+
 def write_new(path, text):
     # O_EXCL refuses existing regular files and symlinks (including dangling).
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -605,10 +642,17 @@ def main():
             return 2
     if machine:
         print(payload)
-    elif extras.get("markdown"):
-        markdown(report)
     else:
-        human(report)
+        view = report
+        if extras.get("only_different"):
+            view = {**report, "results": [
+                row for row in rows if row["status"] != "same"]}
+        if extras.get("markdown"):
+            markdown(view)
+        elif extras.get("csv"):
+            sys.stdout.write(csv_text(view))
+        else:
+            human(view)
     states = {row["status"] for row in rows}
     return 3 if "unknown" in states else 1 if "different" in states else 0
 
