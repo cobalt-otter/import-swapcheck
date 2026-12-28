@@ -69,3 +69,20 @@ Use a trusted interpreter with `-I -S -B` from the start. Those flags isolate th
 Run the [offline test suite](docs/verification.md) with `python -I -S -B -m unittest discover -s tests -v`. Validation covers local macOS arm64 on CPython 3.10.22 and 3.15.2.
 
 本分支中本项目有权授权的原创材料使用 [MITNC-1.0](LICENSE)。已发布的旧版、第三方组件和单独标注许可的快照，均保留各自的原许可。
+
+### Name lists and exclusive JSON files (`--name-file`, `--out`)
+
+Pass `--name-file names.txt` to read comma- or whitespace-separated module names from a non-symlink UTF-8 regular file of at most 64 KiB. File tokens merge with positional `NAME` arguments at the position where `--name-file` appears, and duplicates collapse in first-seen order. Together they share the limit of 256 raw tokens before deduplication; each token must be a non-keyword ASCII identifier without `.` and without a leading `-`. Paths starting with `-` can be written as `./-names.txt`.
+
+Pass `--out report.json` to also write the JSON receipt with exclusive creation to a **new** file. Existing files, directories and symlinks (including dangling symlinks) are never overwritten. The file is written for exit codes `0`, `1` and `3` (with human or `--json` stdout unchanged); invalid arguments exit `2` without creating it. If exclusive creation or writing fails, the command returns `2` with empty stdout and a fixed stderr message.
+
+### Markdown tables and name exclusions (`--markdown`, `--exclude`)
+
+`--markdown` prints a Markdown table (`name`, `status`, `LL`, `LR`, `RL`, `RR` cells as `origin/kind` with escaped pipes, backticks and HTML) instead of the default human text. It is mutually exclusive with `--json` and non-repeatable; exit codes `0`/`1`/`3` and `--out` JSON contents are unchanged.
+
+`--exclude NAME` (repeatable) removes names from the merged, first-seen-deduplicated list after positional and `--name-file` tokens combine. Exclusion names must be valid non-keyword ASCII identifiers without `.` or leading `-`, do not count toward the 256 raw-name budget, and excluding absent names is ignored. If every name is excluded, exit `2` with `all names excluded.`.
+
+
+### CSV stdout and focused views (`--csv`, `--only-different`)
+
+Pass `--csv` to print a CSV table (`name,status,LL_kind,LR_kind,RL_kind,RR_kind,bytes`) to stdout; it is non-repeatable and mutually exclusive with `--json` and `--markdown`, and composes with `--out` (which still writes the full JSON receipt). `--name-file` now accepts a leading UTF-8 BOM. `--only-different` hides `same` rows from human/Markdown/CSV stdout views only; JSON and exit codes still reflect all rows.

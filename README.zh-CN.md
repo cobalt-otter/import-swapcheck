@@ -77,3 +77,16 @@ python -I -S -B import_swapcheck.py --json \
 从启动时就要使用 `-I -S -B`，分别隔离解释器、跳过自动加载 `site`、关闭字节码写入。脚本无法撤销解释器启动时已运行的代码。收据会显示**你填写的模块名**和固定诊断标签，省略本机路径、源码、哈希值、环境变量及发行包名和版本值。分享前请确认模块名本身可以公开。
 
 已在 macOS arm64 的 CPython 3.10.22、3.15.2 上使用合成目录验证。可运行 `python -I -S -B -m unittest discover -s tests -v` 复查，详见[实际验证范围](docs/verification.md)。
+
+### 模块名清单与排他 JSON 输出
+
+加 `--name-file names.txt` 可从不超过 64 KiB 的非符号链接 UTF-8 普通文件中按逗号或空白分隔读取模块名，与位置参数按出现顺序合并并按首次出现去重，合并前原始 token 总数不超过 256。加 `--out report.json` 可把 JSON 收据排他写入新文件，绝不覆盖已有文件或符号链接；退出码 `0`、`1`、`3` 都会写文件，`2` 类参数/输入错误或写文件失败不写 stdout 并返回 `2`。
+
+### Markdown 表格与排除名字（`--markdown`、`--exclude`）
+
+加 `--markdown` 时 stdout 输出 Markdown 对比表（使用真实单元格键 `LL`、`LR`、`RL`、`RR` 并转义特殊字符），与 `--json` 互斥，退出码与 `--out` 写出的 JSON 内容不变。加 `--exclude NAME`（可重复）可在合并去重后从比较列表移除指定名字；排除后为空则返回 `2`。
+
+
+### CSV 标准输出与差异过滤
+
+加 `--csv` 在 stdout 输出 CSV 对比表（与 `--json`、`--markdown` 互斥，可与 `--out` 组合）；`--name-file` 现支持 UTF-8 BOM；`--only-different` 仅在文本/Markdown/CSV 视图隐藏 `same` 行，JSON 收据与退出码始终按全部结果计算。
