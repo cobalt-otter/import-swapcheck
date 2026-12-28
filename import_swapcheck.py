@@ -32,16 +32,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 HELP = r"""usage: python -I -S -B import_swapcheck.py [--json]
+       [--name-file FILE] [--out NEW.json]
        --left PROJECT SITE --right PROJECT SITE
-       NAME [NAME ...]
+       [NAME ...]
 
 Compare entry files without importing the requested code.
 Requires POSIX CPython 3.10+.
 
 PROJECT  Directory containing your script
 SITE     One site-packages directory for that project
-NAME     1-256 ASCII top-level names. For a.b, use a.
+NAME     Top-level ASCII identifier; no dot or keyword.
+         1-256 raw tokens total; duplicates collapse.
 --json   Print a JSON receipt
+--name-file  Read comma or whitespace separated names
+             from a non-symlink UTF-8 file (<=64 KiB).
+--out    Exclusively write JSON receipt to a new file;
+         never overwrite an existing file or symlink.
 
 Run the quiz from the repository root. Expect exit 1.
 python -I -S -B import_swapcheck.py \
@@ -73,14 +79,72 @@ def is_venv_root(path):
     return stat.S_ISREG(marker.st_mode)
 
 
+NAME_FILE_LIMIT = 64 * 1024
+
+
+def read_name_tokens(path):
+    try:
+        before = os.stat(path, follow_symlinks=False)
+        if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
+            raise OSError
+        if before.st_size > NAME_FILE_LIMIT:
+            raise OSError
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            opened = os.fstat(fd)
+            if (not stat.S_ISREG(opened.st_mode)
+                    or not os.path.samestat(before, opened)):
+                raise OSError
+            data = bytearray()
+            while len(data) <= NAME_FILE_LIMIT:
+                chunk = os.read(
+                    fd, min(65536, NAME_FILE_LIMIT + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            raw = bytes(data)
+            if len(raw) > NAME_FILE_LIMIT or len(raw) != opened.st_size:
+                raise OSError
+        finally:
+            os.close(fd)
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise UsageError(
+            "invalid --name-file (UTF-8 regular file, <=64 KiB).") from None
+    return [token for token in re.split(r"[\s,]+", text) if token]
+
+
 def arguments(args):
     roots = {}
     names = []
     machine = False
+    name_file = None
+    out = None
+
+    def add_name(token):
+        # Keep the pre-existing raw-token cap before deduplication.
+        if len(names) == 256:
+            raise UsageError("supply at most 256 names.")
+        if token.startswith("-"):
+            raise UsageError(
+                f"NAME {len(names) + 1} must be a non-keyword ASCII identifier.")
+        if "." in token:
+            raise UsageError(
+                f"for NAME {len(names) + 1} use the part before the first dot.")
+        if (not token.isascii() or not token.isidentifier()
+                or keyword.iskeyword(token)):
+            raise UsageError(
+                f"NAME {len(names) + 1} must be a non-keyword ASCII identifier.")
+        names.append(token)
+
     it = iter(args)
     for arg in it:
         if arg in roots or (arg == "--json" and machine):
             raise UsageError(f"supply {arg} only once.")
+        if arg == "--name-file" and name_file is not None:
+            raise UsageError("supply --name-file only once.")
+        if arg == "--out" and out is not None:
+            raise UsageError("supply --out only once.")
         if arg in ("--left", "--right"):
             pair = next(it, ""), next(it, "")
             for role, path in zip(("PROJECT", "SITE"), pair):
@@ -92,22 +156,29 @@ def arguments(args):
             roots[arg] = pair
         elif arg == "--json":
             machine = True
+        elif arg == "--name-file":
+            value = next(it, "")
+            if not value or value.startswith("-"):
+                raise UsageError(
+                    "--name-file needs a path not starting with '-'.")
+            name_file = value
+            for token in read_name_tokens(value):
+                add_name(token)
+        elif arg == "--out":
+            value = next(it, "")
+            if not value or value.startswith("-"):
+                raise UsageError("--out needs a path not starting with '-'.")
+            out = value
         elif arg.startswith("-"):
-            raise UsageError("unknown option. Use --left, --right or --json.")
-        elif len(names) == 256:
-            raise UsageError("supply at most 256 names.")
-        elif "." in arg:
-            raise UsageError(f"for NAME {len(names) + 1} use the part before the first dot.")
-        elif not arg.isascii() or not arg.isidentifier() or keyword.iskeyword(arg):
-            raise UsageError(f"NAME {len(names) + 1} must be a non-keyword ASCII identifier.")
+            raise UsageError("unknown option (see --help).")
         else:
-            names.append(arg)
+            add_name(arg)
     for side in ("--left", "--right"):
         if side not in roots:
             raise UsageError(f"supply {side} PROJECT SITE.")
     if not names:
         raise UsageError("supply at least one top-level module name.")
-    return roots["--left"], roots["--right"], list(dict.fromkeys(names)), machine
+    return roots["--left"], roots["--right"], list(dict.fromkeys(names)), machine, out
 
 
 @contextmanager
@@ -435,6 +506,14 @@ def human(report):
     print(fill(SCOPE, width=60))
 
 
+def write_new(path, text):
+    # O_EXCL refuses existing regular files and symlinks (including dangling).
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
 def main():
     if sys.argv[1:] in (["--help"], ["-h"]):
         print(HELP)
@@ -446,7 +525,7 @@ def main():
         diagnostic(HELP)
         return 2
     try:
-        left, right, names, machine = arguments(sys.argv[1:])
+        left, right, names, machine, out = arguments(sys.argv[1:])
     except UsageError as exc:
         diagnostic(f"error: {exc}\nRun python -I -S -B import_swapcheck.py --help")
         return 2
@@ -461,8 +540,16 @@ def main():
         rs, rrecords, rw = scan(right[1], names, True)
     rows = [result(n, lp[n], ls[n], rp[n], rs[n], lrecords[n], rrecords[n]) for n in names]
     report = {"schema": 1, "scope": SCOPE, "warnings": {"left": lw, "right": rw}, "results": rows}
+    payload = json.dumps(report, ensure_ascii=True)
+    if out is not None:
+        try:
+            write_new(out, payload + "\n")
+        except OSError:
+            # Fixed message, and stdout has not been touched yet.
+            diagnostic("error: could not write --out file exclusively.")
+            return 2
     if machine:
-        print(json.dumps(report, ensure_ascii=True))
+        print(payload)
     else:
         human(report)
     states = {row["status"] for row in rows}

@@ -59,3 +59,7 @@ The site warning `RECORD-incomplete` means a scan could not establish whether al
 - The model declines runner standard-library, built-in and frozen names, startup modules, native contenders including tagged `.so` and `.pyd`, legacy bytecode without source, symlinks, non-regular files and unreadable entries. The runner's name set may differ from another Python's. A native suffix is treated conservatively even when the target ABI is unknown.
 - Site warnings indicate markers such as `.pth`, `.start`, `sitecustomize` and `usercustomize`. They are neither read for startup configuration nor executed. Warnings leave the explicit two-root calculation intact. Their absence cannot rule out hooks. Custom loaders, import caches, editable finders, ZIP imports, other search paths and initializer behavior are outside scope.
 - Request 1–256 ASCII top-level identifiers, excluding Python keywords. Each directory scan is limited to 100,000 names. A source or RECORD is capped at 8 MiB. At most 4,096 metadata directories and 64 MiB of RECORD data are considered per site. These are work limits. A slow filesystem can still block.
+
+### CLI file options (`--name-file`, `--out`)
+
+`--out NEW.json` writes the exact serialized JSON receipt (plus a trailing newline) with `O_CREAT | O_EXCL` after argument validation and scanning complete, before stdout is written. An existing file or symlink fails with exit `2` and empty stdout. `--name-file` tokens are validated by the same ASCII identifier rules as positional `NAME` tokens and are never opened as module paths.
