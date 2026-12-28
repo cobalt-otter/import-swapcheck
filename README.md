@@ -76,3 +76,8 @@ Pass `--name-file names.txt` to read comma- or whitespace-separated module names
 
 Pass `--out report.json` to also write the JSON receipt with exclusive creation to a **new** file. Existing files, directories and symlinks (including dangling symlinks) are never overwritten. The file is written for exit codes `0`, `1` and `3` (with human or `--json` stdout unchanged); invalid arguments exit `2` without creating it. If exclusive creation or writing fails, the command returns `2` with empty stdout and a fixed stderr message.
 
+### Markdown tables and name exclusions (`--markdown`, `--exclude`)
+
+`--markdown` prints a Markdown table (`name`, `status`, `LL`, `LR`, `RL`, `RR` cells as `origin/kind` with escaped pipes, backticks and HTML) instead of the default human text. It is mutually exclusive with `--json` and non-repeatable; exit codes `0`/`1`/`3` and `--out` JSON contents are unchanged.
+
+`--exclude NAME` (repeatable) removes names from the merged, first-seen-deduplicated list after positional and `--name-file` tokens combine. Exclusion names must be valid non-keyword ASCII identifiers without `.` or leading `-`, do not count toward the 256 raw-name budget, and excluding absent names is ignored. If every name is excluded, exit `2` with `all names excluded.`.

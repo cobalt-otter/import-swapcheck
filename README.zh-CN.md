@@ -81,3 +81,7 @@ python -I -S -B import_swapcheck.py --json \
 ### 模块名清单与排他 JSON 输出
 
 加 `--name-file names.txt` 可从不超过 64 KiB 的非符号链接 UTF-8 普通文件中按逗号或空白分隔读取模块名，与位置参数按出现顺序合并并按首次出现去重，合并前原始 token 总数不超过 256。加 `--out report.json` 可把 JSON 收据排他写入新文件，绝不覆盖已有文件或符号链接；退出码 `0`、`1`、`3` 都会写文件，`2` 类参数/输入错误或写文件失败不写 stdout 并返回 `2`。
+
+### Markdown 表格与排除名字（`--markdown`、`--exclude`）
+
+加 `--markdown` 时 stdout 输出 Markdown 对比表（使用真实单元格键 `LL`、`LR`、`RL`、`RR` 并转义特殊字符），与 `--json` 互斥，退出码与 `--out` 写出的 JSON 内容不变。加 `--exclude NAME`（可重复）可在合并去重后从比较列表移除指定名字；排除后为空则返回 `2`。

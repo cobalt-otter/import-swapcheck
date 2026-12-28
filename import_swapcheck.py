@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 
 HELP = r"""usage: python -I -S -B import_swapcheck.py [--json]
        [--name-file FILE] [--out NEW.json]
+       [--markdown] [--exclude NAME]
        --left PROJECT SITE --right PROJECT SITE
        [NAME ...]
 
@@ -48,6 +49,8 @@ NAME     Top-level ASCII identifier; no dot or keyword.
              from a non-symlink UTF-8 file (<=64 KiB).
 --out    Exclusively write JSON receipt to a new file;
          never overwrite an existing file or symlink.
+--markdown  Print a Markdown table (not with --json)
+--exclude NAME  Exclude NAME after merging (repeatable)
 
 Run the quiz from the repository root. Expect exit 1.
 python -I -S -B import_swapcheck.py \
@@ -114,12 +117,14 @@ def read_name_tokens(path):
     return [token for token in re.split(r"[\s,]+", text) if token]
 
 
-def arguments(args):
+def arguments(args, extras=None):
     roots = {}
     names = []
     machine = False
     name_file = None
     out = None
+    markdown = False
+    excluded = []
 
     def add_name(token):
         # Keep the pre-existing raw-token cap before deduplication.
@@ -145,6 +150,8 @@ def arguments(args):
             raise UsageError("supply --name-file only once.")
         if arg == "--out" and out is not None:
             raise UsageError("supply --out only once.")
+        if arg == "--markdown" and markdown:
+            raise UsageError("supply --markdown only once.")
         if arg in ("--left", "--right"):
             pair = next(it, ""), next(it, "")
             for role, path in zip(("PROJECT", "SITE"), pair):
@@ -156,6 +163,20 @@ def arguments(args):
             roots[arg] = pair
         elif arg == "--json":
             machine = True
+        elif arg == "--markdown":
+            markdown = True
+        elif arg == "--exclude":
+            value = next(it, "")
+            if not value or value.startswith("-"):
+                raise UsageError(
+                    "--exclude needs a NAME not starting with '-'.")
+            if "." in value:
+                raise UsageError("--exclude NAME cannot contain a dot.")
+            if (not value.isascii() or not value.isidentifier()
+                    or keyword.iskeyword(value)):
+                raise UsageError(
+                    "--exclude needs a non-keyword ASCII identifier.")
+            excluded.append(value)
         elif arg == "--name-file":
             value = next(it, "")
             if not value or value.startswith("-"):
@@ -176,9 +197,19 @@ def arguments(args):
     for side in ("--left", "--right"):
         if side not in roots:
             raise UsageError(f"supply {side} PROJECT SITE.")
+    if machine and markdown:
+        raise UsageError("choose either --json or --markdown, not both.")
     if not names:
         raise UsageError("supply at least one top-level module name.")
-    return roots["--left"], roots["--right"], list(dict.fromkeys(names)), machine, out
+    merged = list(dict.fromkeys(names))
+    if excluded:
+        drop = set(excluded)
+        merged = [name for name in merged if name not in drop]
+    if not merged:
+        raise UsageError("all names excluded.")
+    if extras is not None:
+        extras["markdown"] = markdown
+    return roots["--left"], roots["--right"], merged, machine, out
 
 
 @contextmanager
@@ -506,6 +537,29 @@ def human(report):
     print(fill(SCOPE, width=60))
 
 
+def markdown_escape(value):
+    text = str(value).replace("&", "&amp;")
+    text = text.replace("<", "&lt;").replace(">", "&gt;")
+    text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return text.replace("`", "&#96;").replace("|", r"\|")
+
+
+def markdown(report):
+    print("| name | status | LL | LR | RL | RR |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    for row in report["results"]:
+        cells = []
+        for key in ("LL", "LR", "RL", "RR"):
+            cell = row["cells"][key]
+            label = f"{cell['origin']}/{cell['kind']}"
+            if cell.get("reason"):
+                label += f" ({cell['reason']})"
+            cells.append(markdown_escape(label))
+        values = [markdown_escape(row["name"]),
+                  markdown_escape(row["status"]), *cells]
+        print("| " + " | ".join(values) + " |")
+
+
 def write_new(path, text):
     # O_EXCL refuses existing regular files and symlinks (including dangling).
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -524,8 +578,9 @@ def main():
     if len(sys.argv) == 1:
         diagnostic(HELP)
         return 2
+    extras = {}
     try:
-        left, right, names, machine, out = arguments(sys.argv[1:])
+        left, right, names, machine, out = arguments(sys.argv[1:], extras)
     except UsageError as exc:
         diagnostic(f"error: {exc}\nRun python -I -S -B import_swapcheck.py --help")
         return 2
@@ -550,6 +605,8 @@ def main():
             return 2
     if machine:
         print(payload)
+    elif extras.get("markdown"):
+        markdown(report)
     else:
         human(report)
     states = {row["status"] for row in rows}
